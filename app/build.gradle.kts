@@ -14,8 +14,8 @@ android {
         applicationId = "dev.noti.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.4.2"
+        versionCode = 8
+        versionName = "0.4.3"
     }
 
     // Updates install over the old version only when signed with the same key.

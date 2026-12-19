@@ -5,6 +5,7 @@ package dev.noti.app.ui.history
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -67,6 +68,8 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -80,8 +83,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -93,6 +100,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -116,6 +124,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 @Composable
 fun HistoryScreen(
@@ -155,7 +164,18 @@ fun HistoryScreen(
     val snackbar = remember { SnackbarHostState() }
     var menuOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(query, tab, selected, selectedKeyword) { listState.scrollToItem(0) }
+    // Search and filters slide away while scrolling down the list and come back on the first scroll up.
+    // A list too short to scroll keeps them in place.
+    val headerState = rememberTopAppBarState()
+    val headerBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior(
+        state = headerState,
+        canScroll = { listState.canScrollForward || listState.canScrollBackward },
+    )
+
+    LaunchedEffect(query, tab, selected, selectedKeyword) {
+        headerState.heightOffset = 0f
+        listState.scrollToItem(0)
+    }
 
     val hideApp: (String, String) -> Unit = { pkg, appName ->
         viewModel.excludeApp(pkg)
@@ -232,7 +252,14 @@ fun HistoryScreen(
         },
         floatingActionButton = {
             AnimatedVisibility(visible = showScrollUp, enter = fadeIn(), exit = fadeOut()) {
-                SmallFloatingActionButton(onClick = { scope.launch { listState.animateScrollToItem(0) } }) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        scope.launch { listState.animateScrollToItem(0) }
+                        scope.launch {
+                            animate(headerState.heightOffset, 0f) { value, _ -> headerState.heightOffset = value }
+                        }
+                    },
+                ) {
                     Icon(Icons.Default.KeyboardArrowUp, contentDescription = "לראש הרשימה")
                 }
             }
@@ -269,30 +296,46 @@ fun HistoryScreen(
                 AccessBanner(onClick = { SystemSetup.openNotificationAccess(context) })
             }
 
-            SearchField(query = query, onQueryChange = viewModel::setQuery, placeholder = "חיפוש בהתראות")
-
             val keywordList = keywords
-            when (tab) {
-                HistoryTab.All -> if (apps.isNotEmpty()) {
-                    AppFilterRow(
-                        apps = apps,
-                        total = total,
-                        selected = selected,
-                        onSelect = viewModel::selectPackage,
-                    )
-                }
-                HistoryTab.Keywords -> if (!keywordList.isNullOrEmpty()) {
-                    KeywordFilterRow(
-                        keywords = keywordList,
-                        total = keywordTotal,
-                        selected = selectedKeyword,
-                        onSelect = viewModel::selectKeyword,
-                        onEdit = onOpenKeywords,
-                    )
+            Column(
+                Modifier
+                    .clipToBounds()
+                    // Shows only the part of the header that the scroll left on screen.
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                        val offset = headerState.heightOffset.coerceIn(-placeable.height.toFloat(), 0f).roundToInt()
+                        layout(placeable.width, placeable.height + offset) { placeable.place(0, offset) }
+                    }
+                    .onSizeChanged { headerState.heightOffsetLimit = -it.height.toFloat() }
+            ) {
+                SearchField(query = query, onQueryChange = viewModel::setQuery, placeholder = "חיפוש בהתראות")
+
+                when (tab) {
+                    HistoryTab.All -> if (apps.isNotEmpty()) {
+                        AppFilterRow(
+                            apps = apps,
+                            total = total,
+                            selected = selected,
+                            onSelect = viewModel::selectPackage,
+                        )
+                    }
+                    HistoryTab.Keywords -> if (!keywordList.isNullOrEmpty()) {
+                        KeywordFilterRow(
+                            keywords = keywordList,
+                            total = keywordTotal,
+                            selected = selectedKeyword,
+                            onSelect = viewModel::selectKeyword,
+                            onEdit = onOpenKeywords,
+                        )
+                    }
                 }
             }
 
-            Box(Modifier.weight(1f)) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .nestedScroll(headerBehavior.nestedScrollConnection)
+            ) {
                 val noKeywords = tab == HistoryTab.Keywords && keywordList?.isEmpty() == true
                 val loaded = pagingItems.loadState.refresh is LoadState.NotLoading
                 if (noKeywords) {
