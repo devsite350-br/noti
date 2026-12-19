@@ -2,7 +2,13 @@
 
 package dev.noti.app.ui.history
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.text.SpannableString
+import android.text.style.URLSpan
+import android.text.util.Linkify
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animate
@@ -95,10 +101,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -577,6 +586,12 @@ private fun NotificationCard(n: NotificationEntity, highlights: List<String>, on
     var menuOpen by remember { mutableStateOf(false) }
     var viewing by remember { mutableStateOf(false) }
     val highlight = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.35f)
+    val linkStyle = TextLinkStyles(
+        SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline)
+    )
+    val titleLinks = remember(n.title) { findLinks(n.title) }
+    val textLinks = remember(n.text) { findLinks(n.text) }
+    val openLink: (String) -> Unit = { url -> openInBrowser(context, url) }
 
     Card(
         modifier = Modifier
@@ -632,7 +647,7 @@ private fun NotificationCard(n: NotificationEntity, highlights: List<String>, on
                 }
                 if (n.title.isNotBlank()) {
                     Text(
-                        highlight(n.title, highlights, highlight),
+                        highlight(n.title, highlights, highlight).withLinks(titleLinks, 0, linkStyle, openLink),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = if (expanded) Int.MAX_VALUE else 2,
@@ -641,8 +656,10 @@ private fun NotificationCard(n: NotificationEntity, highlights: List<String>, on
                 }
                 if (n.text.isNotBlank()) {
                     val sender = n.sender?.takeIf { it != n.title }
+                    val prefixLength = sender?.let { it.length + 2 } ?: 0 // "sender: "
                     Text(
-                        messageText(sender, n.text, highlights, highlight),
+                        messageText(sender, n.text, highlights, highlight)
+                            .withLinks(textLinks, prefixLength, linkStyle, openLink),
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = if (expanded) Int.MAX_VALUE else 4,
                         overflow = TextOverflow.Ellipsis,
@@ -710,6 +727,55 @@ private fun messageText(sender: String?, text: String, terms: List<String>, colo
     return buildAnnotatedString {
         append(base)
         addStyle(SpanStyle(fontWeight = FontWeight.SemiBold), 0, prefix.length)
+    }
+}
+
+private class FoundLink(val start: Int, val end: Int, val url: String)
+
+/** Web addresses in [text], found the same way Android finds them in messages. Only http and https. */
+private fun findLinks(text: String): List<FoundLink> {
+    if ('.' !in text) return emptyList()
+    val spannable = SpannableString(text)
+    if (!Linkify.addLinks(spannable, Linkify.WEB_URLS)) return emptyList()
+    return spannable.getSpans(0, text.length, URLSpan::class.java).mapNotNull { span ->
+        val url = span.url
+        if (url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)) {
+            FoundLink(spannable.getSpanStart(span), spannable.getSpanEnd(span), url)
+        } else {
+            null
+        }
+    }
+}
+
+/** Makes the [links] tappable. [offset] is where the original text starts inside this string. */
+private fun AnnotatedString.withLinks(
+    links: List<FoundLink>,
+    offset: Int,
+    style: TextLinkStyles,
+    open: (String) -> Unit,
+): AnnotatedString {
+    if (links.isEmpty()) return this
+    val base = this
+    return buildAnnotatedString {
+        append(base)
+        for (link in links) {
+            val start = link.start + offset
+            val end = link.end + offset
+            if (start < 0 || end > base.length) continue
+            addLink(LinkAnnotation.Url(link.url, style) { open(link.url) }, start, end)
+        }
+    }
+}
+
+/** Opens a link from a notification in the browser (or the app that handles it), never in this app. */
+private fun openInBrowser(context: android.content.Context, url: String) {
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        .addCategory(Intent.CATEGORY_BROWSABLE)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    try {
+        context.startActivity(intent)
+    } catch (e: ActivityNotFoundException) {
+        Toast.makeText(context, "אין בטלפון אפליקציה שיכולה לפתוח את הקישור", Toast.LENGTH_SHORT).show()
     }
 }
 
